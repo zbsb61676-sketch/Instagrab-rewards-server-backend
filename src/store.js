@@ -28,8 +28,8 @@ function createJsonStore(filePath) {
 
   function sanitizePartner(p) {
     if (!p) return null;
-    const { passwordHash, ...safe } = p;
-    return safe;
+    const { passwordHash, verificationToken, verificationExpiresAt, ...safe } = p;
+    return { ...safe, emailVerified: Boolean(safe.emailVerified) };
   }
 
   return {
@@ -47,6 +47,9 @@ function createJsonStore(filePath) {
         name: name.trim().slice(0, 80),
         email: normEmail,
         passwordHash,
+        emailVerified: false,
+        verificationToken: null,
+        verificationExpiresAt: null,
         refCode,
         // Strictly separated ledgers:
         // 1) cashBalanceInr: real earned commission from verified sales (WITHDRAWABLE)
@@ -62,6 +65,30 @@ function createJsonStore(filePath) {
       state.partners.push(partner);
       persist();
       return sanitizePartner(partner);
+    },
+
+    async setVerificationToken(partnerId, token, expiresAtIso) {
+      const p = state.partners.find((x) => x.id === partnerId);
+      if (!p) return null;
+      p.verificationToken = token;
+      p.verificationExpiresAt = expiresAtIso;
+      persist();
+      return sanitizePartner(p);
+    },
+
+    async verifyEmailByToken(token) {
+      if (!token) return { ok: false, reason: 'MISSING_TOKEN' };
+      const p = state.partners.find((x) => x.verificationToken === token);
+      if (!p) return { ok: false, reason: 'INVALID_TOKEN' };
+      if (p.verificationExpiresAt && new Date(p.verificationExpiresAt).getTime() < Date.now()) {
+        return { ok: false, reason: 'TOKEN_EXPIRED' };
+      }
+      p.emailVerified = true;
+      p.verificationToken = null;
+      p.verificationExpiresAt = null;
+      p.verifiedAt = new Date().toISOString();
+      persist();
+      return { ok: true, partner: sanitizePartner(p) };
     },
 
     async findPartnerByEmail(email) {

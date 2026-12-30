@@ -71,6 +71,21 @@ body {
 .badge-pending { background: var(--amber-bg); color: var(--amber-ink); }
 .badge-err { background: var(--red-bg); color: var(--red-ink); }
 .toast { background: var(--navy); color: #fff; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
+.verify-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--amber-bg);
+  color: var(--amber-ink);
+  border: 1px solid #fcd34d;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
 
 @media (max-width: 760px) {
   .two-col { grid-template-columns: 1fr; }

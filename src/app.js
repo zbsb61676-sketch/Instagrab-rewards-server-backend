@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
@@ -11,10 +12,25 @@ const {
   verifyHmacSignature,
   requireAdminKey,
 } = require('./auth');
+const { createEmailService } = require('./email');
 
-function createApp(config, store) {
+function createApp(config, store, { emailService = null } = {}) {
+  const effectiveEmail = emailService || createEmailService(config);
   const app = express();
   const publicDir = path.join(__dirname, '..', 'public');
+
+  async function issueAndSendVerification(partner) {
+    const token = crypto.randomBytes(24).toString('hex');
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    await store.setVerificationToken(partner.id, token, expiresAt);
+    const verifyUrl = `${config.publicRewardsUrl}/api/auth/verify-email?token=${encodeURIComponent(token)}`;
+    return effectiveEmail.sendVerificationEmail({
+      to: partner.email,
+      name: partner.name,
+      verifyUrl,
+      idempotencyKey: `partner-verify-${partner.id}-${Date.now()}`,
+    });
+  }
 
   app.set('trust proxy', 1);
   app.use(
@@ -54,6 +70,7 @@ function createApp(config, store) {
       minPayoutInr: config.minPayoutInr,
       promoCreditMultiplier: config.promoCreditMultiplier,
       webhookConfigured: Boolean(config.saleWebhookSecret),
+      emailConfigured: effectiveEmail.isConfigured(),
     });
   });
 
@@ -87,7 +104,8 @@ function createApp(config, store) {
         passwordHash: hashPassword(password),
       });
       setPartnerCookie(res, signSession(partner.id, config.sessionSecret, config.sessionTtlMs), config);
-      return res.status(201).json({ partner });
+      const emailStatus = await issueAndSendVerification(partner).catch((e) => ({ sent: false, error: e.message }));
+      return res.status(201).json({ partner, emailVerification: emailStatus });
     } catch (err) {
       if (err.status) return res.status(err.status).json({ error: 'CONFLICT', message: err.message });
       return next(err);
@@ -108,6 +126,40 @@ function createApp(config, store) {
     } catch (err) {
       return next(err);
     }
+  });
+
+  app.get('/api/auth/verify-email', async (req, res) => {
+    const token = String(req.query?.token || '').trim();
+    const result = await store.verifyEmailByToken(token);
+    const ok = Boolean(result.ok);
+    const heading = ok ? 'Email Verified' : 'Verification Link Invalid';
+    const message = ok
+      ? 'Your InstaGrab Partner email is confirmed. You can now request real commission payouts.'
+      : 'This link is invalid or expired. Sign in to resend a new verification email.';
+    res.status(ok ? 200 : 400).type('html').send(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${heading} — InstaGrab Partners</title>
+<link rel="stylesheet" href="/static/rewards.css"></head>
+<body><div class="auth-wrap"><div class="auth-card">
+<h1>${heading}</h1>
+<p class="muted note-top">${message}</p>
+<a href="/" class="btn-secondary-link">Open Partner Dashboard</a>
+</div></div></body></html>`);
+  });
+
+  app.post('/api/partner/resend-verification', async (req, res) => {
+    const pid = getPartnerId(req, config);
+    if (!pid) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    const partner = await store.getPartner(pid);
+    if (!partner) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    if (partner.emailVerified) {
+      return res.json({ sent: false, message: 'Email is already verified.' });
+    }
+    const emailRes = await issueAndSendVerification(partner).catch((e) => ({ sent: false, error: e.message }));
+    if (!emailRes.sent) {
+      return res.status(503).json({ error: 'EMAIL_SEND_FAILED', message: emailRes.error || 'Email service not configured yet.' });
+    }
+    return res.json({ sent: true, message: 'Verification email sent! Check your inbox.' });
   });
 
   app.post('/api/auth/logout', (_req, res) => {
@@ -138,6 +190,14 @@ function createApp(config, store) {
   app.post('/api/partner/payouts', async (req, res) => {
     const pid = getPartnerId(req, config);
     if (!pid) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    const partner = await store.getPartner(pid);
+    if (!partner) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    if (!partner.emailVerified) {
+      return res.status(403).json({
+        error: 'EMAIL_NOT_VERIFIED',
+        message: 'Please verify your email address first before requesting a payout.',
+      });
+    }
     try {
       const method = String(req.body?.method || 'upi').toLowerCase();
       if (method !== 'upi' && method !== 'usdt') {

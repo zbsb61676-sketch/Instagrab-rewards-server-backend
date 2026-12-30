@@ -24,8 +24,16 @@ test('rewards server: promo credits stay non-withdrawable while verified referra
     PROMO_CREDIT_MULTIPLIER: '2',
     DATA_FILE: tmpFile,
   });
+  let lastVerifyUrl = '';
+  const mockEmail = {
+    isConfigured: () => true,
+    sendVerificationEmail: async ({ verifyUrl }) => {
+      lastVerifyUrl = verifyUrl;
+      return { sent: true, id: 'mock-email-1' };
+    },
+  };
   const store = createJsonStore(tmpFile);
-  const app = createApp(config, store);
+  const app = createApp(config, store, { emailService: mockEmail });
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -53,7 +61,20 @@ test('rewards server: promo credits stay non-withdrawable while verified referra
     assert.equal(gj.partner.promoCreditsInr, 200);
     assert.equal(gj.partner.cashBalanceInr, 0);
 
-    // 3. Attempting to withdraw promo credits MUST fail
+    // 3. Attempting to withdraw before email verification MUST return 403
+    const unverifiedPo = await fetch(`${base}/api/partner/payouts`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amountInr: 100, method: 'upi', destination: 'alex@upi' }),
+    });
+    assert.equal(unverifiedPo.status, 403);
+
+    // 3b. Verify email via token sent to partner
+    assert.ok(lastVerifyUrl.includes('token='));
+    const verifyResp = await fetch(lastVerifyUrl.replace('https://instagrab-rewards-server.onrender.com', base));
+    assert.equal(verifyResp.status, 200);
+
+    // 3c. Even after verifying email, attempting to withdraw promo credits MUST fail (400)
     const badPayout = await fetch(`${base}/api/partner/payouts`, {
       method: 'POST',
       headers: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -99,7 +120,7 @@ test('rewards server: promo credits stay non-withdrawable while verified referra
     });
     assert.equal((await whSelf.json()).reason, 'SELF_REFERRAL_BLOCKED');
 
-    // 7. Partner can withdraw real ₹100 commission and admin marks it paid
+    // 7. Verified partner can withdraw real ₹100 commission and admin marks it paid
     const po = await fetch(`${base}/api/partner/payouts`, {
       method: 'POST',
       headers: { Cookie: cookie, 'Content-Type': 'application/json' },

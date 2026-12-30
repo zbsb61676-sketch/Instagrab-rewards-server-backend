@@ -65,6 +65,8 @@
       appView.hidden = false;
 
       document.getElementById('partner-email-label').textContent = p.email;
+      document.getElementById('verified-badge').hidden = !p.emailVerified;
+      document.getElementById('verify-banner').hidden = Boolean(p.emailVerified);
       document.getElementById('kpi-cash').textContent = `₹${Number(p.cashBalanceInr || 0).toFixed(2)}`;
       document.getElementById('kpi-credits').textContent = `₹${Number(p.promoCreditsInr || 0).toFixed(2)}`;
       document.getElementById('kpi-sales').textContent = String(p.salesCount || 0);
@@ -132,6 +134,21 @@
   document.getElementById('logout-btn').addEventListener('click', async () => {
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     showAuth();
+  });
+
+  document.getElementById('resend-verify-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('resend-verify-btn');
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+    try {
+      const res = await api('/api/partner/resend-verification', { method: 'POST' });
+      showToast(res.message || 'Verification email sent!');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Send Verification Email';
+    }
   });
 
   document.getElementById('copy-ref-btn').addEventListener('click', async () => {

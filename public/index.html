@@ -44,6 +44,7 @@
         </div>
         <div class="topbar-actions">
           <span class="muted" id="partner-email-label"></span>
+          <span class="badge badge-ok" id="verified-badge" hidden>VERIFIED</span>
           <button type="button" class="btn-ghost" id="logout-btn">Sign out</button>
         </div>
       </div>
@@ -51,6 +52,11 @@
 
     <main class="container main">
       <div id="toast" class="toast" hidden></div>
+
+      <div id="verify-banner" class="verify-banner" hidden>
+        <span>Please verify your email address to unlock real cash payouts.</span>
+        <button type="button" class="btn-primary" id="resend-verify-btn">Send Verification Email</button>
+      </div>
 
       <div class="kpi-grid">
         <div class="kpi">
