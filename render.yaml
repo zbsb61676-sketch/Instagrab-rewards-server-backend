@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: instagrab-rewards-server
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COMMISSION_RATE
+        value: "0.20"
+      - key: MIN_PAYOUT_INR
+        value: "100"
+      - key: PROMO_CREDIT_MULTIPLIER
+        value: "2"
+      - key: PUBLIC_SITE_URL
+        value: https://instagrab.whatsaapapiservice.in
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SALE_WEBHOOK_SECRET
+        generateValue: true

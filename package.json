@@ -1,0 +1,18 @@
+{
+  "name": "instagrab-rewards-server",
+  "version": "1.0.0",
+  "description": "Standalone Promo Credits & Affiliate Referral Commission Server for InstaGrab",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "pg": "^8.13.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
