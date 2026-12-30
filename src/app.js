@@ -3,6 +3,7 @@ const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
 const {
+  safeEqual,
   hashPassword,
   verifyPassword,
   signSession,
@@ -13,9 +14,11 @@ const {
   requireAdminKey,
 } = require('./auth');
 const { createEmailService } = require('./email');
+const { generateOtp, hashOtp, createTelegramService } = require('./telegram');
 
-function createApp(config, store, { emailService = null } = {}) {
+function createApp(config, store, { emailService = null, telegramService = null } = {}) {
   const effectiveEmail = emailService || createEmailService(config);
+  const effectiveTelegram = telegramService || createTelegramService(config);
   const app = express();
   const publicDir = path.join(__dirname, '..', 'public');
 
@@ -71,6 +74,7 @@ function createApp(config, store, { emailService = null } = {}) {
       promoCreditMultiplier: config.promoCreditMultiplier,
       webhookConfigured: Boolean(config.saleWebhookSecret),
       emailConfigured: effectiveEmail.isConfigured(),
+      telegramConfigured: effectiveTelegram.isConfigured(),
       storage: store.kind || 'json',
     });
   });
@@ -183,8 +187,103 @@ function createApp(config, store, { emailService = null } = {}) {
         minPayoutInr: config.minPayoutInr,
         promoCreditMultiplier: config.promoCreditMultiplier,
       },
+      telegram: {
+        configured: effectiveTelegram.isConfigured(),
+        botUsername: config.telegramBotUsername || null,
+        deepLink: config.telegramBotUsername
+          ? `https://t.me/${config.telegramBotUsername}?start=${encodeURIComponent(partner.refCode)}`
+          : null,
+      },
       history,
     });
+  });
+
+  // Telegram Bot webhook — auto-links partner chat_id on `/start IGXXXXXX`
+  app.post('/webhooks/telegram', async (req, res) => {
+    if (config.telegramWebhookSecret) {
+      const got = req.get('x-telegram-bot-api-secret-token') || '';
+      if (!safeEqual(got, config.telegramWebhookSecret)) {
+        return res.status(401).json({ ok: false });
+      }
+    }
+    try {
+      const msg = req.body?.message;
+      const text = String(msg?.text || '').trim();
+      const chatId = msg?.chat?.id;
+      const match = text.match(/^\/start\s+(IG[A-Z0-9]{4,12})$/i);
+      if (match && chatId) {
+        const linked = await store.linkTelegramByRefCode(match[1].toUpperCase(), chatId);
+        if (linked) {
+          await effectiveTelegram.sendMessage(
+            chatId,
+            `Linked to InstaGrab Partner account (${linked.email})! Go back to the portal and click "Send 6-Digit OTP".`
+          ).catch(() => {});
+        }
+      }
+    } catch {}
+    return res.json({ ok: true });
+  });
+
+  // Partner Telegram OTP endpoints
+  app.post('/api/partner/telegram/send-otp', async (req, res) => {
+    const pid = getPartnerId(req, config);
+    if (!pid) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    if (!effectiveTelegram.isConfigured()) {
+      return res.status(503).json({
+        error: 'TELEGRAM_NOT_CONFIGURED',
+        message: 'Telegram Bot is not configured on the server yet.',
+      });
+    }
+    let partner = await store.getPartner(pid);
+    if (!partner) return res.status(401).json({ error: 'UNAUTHORIZED' });
+
+    const providedChatId = String(req.body?.chatId || '').trim();
+    if (providedChatId) {
+      if (!/^-?\d{5,20}$/.test(providedChatId)) {
+        return res.status(400).json({ error: 'INVALID_CHAT_ID', message: 'Enter a valid numeric Telegram Chat ID.' });
+      }
+      partner = await store.setTelegramChatId(pid, providedChatId);
+    }
+    if (!partner.telegramChatId) {
+      return res.status(400).json({
+        error: 'MISSING_CHAT_ID',
+        message: 'Link the Telegram bot or enter your numeric Chat ID first.',
+      });
+    }
+
+    const otp = generateOtp();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    await store.setTelegramOtp(pid, hashOtp(otp, config.sessionSecret), expiresAt);
+    const sendRes = await effectiveTelegram.sendOtp(partner.telegramChatId, otp).catch((e) => ({ sent: false, error: e.message }));
+    if (!sendRes.sent) {
+      return res.status(502).json({
+        error: 'TELEGRAM_SEND_FAILED',
+        message: sendRes.error || 'Could not send Telegram OTP. Make sure you pressed Start on the bot first.',
+      });
+    }
+    return res.json({ sent: true, message: '6-digit OTP sent to your Telegram!' });
+  });
+
+  app.post('/api/partner/telegram/verify-otp', async (req, res) => {
+    const pid = getPartnerId(req, config);
+    if (!pid) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    const otp = String(req.body?.otp || '').trim();
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'INVALID_OTP', message: 'Enter the 6-digit code from Telegram.' });
+    }
+    const result = await store.verifyTelegramOtp(pid, hashOtp(otp, config.sessionSecret), {
+      safeEqualFn: safeEqual,
+    });
+    if (!result.ok) {
+      const messages = {
+        NO_OTP_REQUESTED: 'Request a new OTP first.',
+        OTP_EXPIRED: 'OTP expired. Please request a new code.',
+        TOO_MANY_ATTEMPTS: 'Too many wrong attempts. Request a new OTP.',
+        INVALID_OTP: `Wrong code. ${result.attemptsLeft ?? 0} attempts left.`,
+      };
+      return res.status(400).json({ error: result.reason, message: messages[result.reason] || 'Invalid OTP.' });
+    }
+    return res.json({ verified: true, partner: result.partner, message: 'Telegram verified!' });
   });
 
   // Request real cash payout from VERIFIED earned commission only

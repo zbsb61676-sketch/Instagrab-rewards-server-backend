@@ -13,6 +13,8 @@ function mapPartner(row) {
     email: row.email,
     emailVerified: Boolean(row.email_verified),
     verifiedAt: row.verified_at || null,
+    telegramChatId: row.telegram_chat_id || null,
+    telegramVerified: Boolean(row.telegram_verified),
     refCode: row.ref_code,
     cashBalanceInr: Number(row.cash_balance_inr || 0),
     totalEarnedInr: Number(row.total_earned_inr || 0),
@@ -120,6 +122,68 @@ function createPgStore(databaseUrl) {
          SET email_verified = TRUE, verification_token = NULL, verification_expires_at = NULL, verified_at = $2
          WHERE id = $1 RETURNING *`,
         [row.id, now]
+      );
+      return { ok: true, partner: mapPartner(upd.rows[0]) };
+    },
+
+    async linkTelegramByRefCode(refCode, chatId) {
+      const norm = String(refCode || '').trim().toUpperCase();
+      const res = await pool.query(
+        `UPDATE rewards.partners SET telegram_chat_id = $2 WHERE ref_code = $1 RETURNING *`,
+        [norm, String(chatId).trim()]
+      );
+      return mapPartner(res.rows[0]);
+    },
+
+    async setTelegramChatId(partnerId, chatId) {
+      const next = String(chatId).trim();
+      const res = await pool.query(
+        `UPDATE rewards.partners
+         SET telegram_verified = CASE WHEN telegram_chat_id IS DISTINCT FROM $2 THEN FALSE ELSE telegram_verified END,
+             telegram_chat_id = $2
+         WHERE id = $1 RETURNING *`,
+        [partnerId, next]
+      );
+      return mapPartner(res.rows[0]);
+    },
+
+    async setTelegramOtp(partnerId, otpHash, expiresAtIso) {
+      const res = await pool.query(
+        `UPDATE rewards.partners
+         SET telegram_otp_hash = $2, telegram_otp_expires_at = $3, telegram_otp_attempts = 0
+         WHERE id = $1 RETURNING *`,
+        [partnerId, otpHash, expiresAtIso]
+      );
+      return mapPartner(res.rows[0]);
+    },
+
+    async verifyTelegramOtp(partnerId, otpHash, { safeEqualFn }) {
+      const res = await pool.query('SELECT * FROM rewards.partners WHERE id = $1', [partnerId]);
+      if (res.rowCount === 0) return { ok: false, reason: 'NO_OTP_REQUESTED' };
+      const p = res.rows[0];
+      if (!p.telegram_otp_hash) return { ok: false, reason: 'NO_OTP_REQUESTED' };
+      if (p.telegram_otp_expires_at && new Date(p.telegram_otp_expires_at).getTime() < Date.now()) {
+        await pool.query(
+          'UPDATE rewards.partners SET telegram_otp_hash = NULL, telegram_otp_expires_at = NULL WHERE id = $1',
+          [partnerId]
+        );
+        return { ok: false, reason: 'OTP_EXPIRED' };
+      }
+      const attempts = Number(p.telegram_otp_attempts || 0);
+      if (attempts >= 5) {
+        await pool.query('UPDATE rewards.partners SET telegram_otp_hash = NULL WHERE id = $1', [partnerId]);
+        return { ok: false, reason: 'TOO_MANY_ATTEMPTS' };
+      }
+      if (!safeEqualFn(otpHash, p.telegram_otp_hash)) {
+        const nextAttempts = attempts + 1;
+        await pool.query('UPDATE rewards.partners SET telegram_otp_attempts = $2 WHERE id = $1', [partnerId, nextAttempts]);
+        return { ok: false, reason: 'INVALID_OTP', attemptsLeft: Math.max(0, 5 - nextAttempts) };
+      }
+      const upd = await pool.query(
+        `UPDATE rewards.partners
+         SET telegram_verified = TRUE, telegram_otp_hash = NULL, telegram_otp_expires_at = NULL, telegram_otp_attempts = 0
+         WHERE id = $1 RETURNING *`,
+        [partnerId]
       );
       return { ok: true, partner: mapPartner(upd.rows[0]) };
     },

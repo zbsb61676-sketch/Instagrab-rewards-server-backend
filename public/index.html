@@ -119,6 +119,23 @@
       </div>
 
       <div class="card">
+        <h3>Telegram OTP Verification (Optional 2FA)</h3>
+        <div class="ref-row">
+          <span class="muted" id="tg-status-text">Link your Telegram to receive instant 6-digit OTP codes.</span>
+          <span class="badge badge-ok" id="tg-verified-badge" hidden>TELEGRAM VERIFIED</span>
+          <a id="tg-deeplink-btn" class="btn-secondary-link" target="_blank" rel="noopener noreferrer" hidden>Open Telegram Bot</a>
+        </div>
+        <div class="ref-row note-top" id="tg-controls">
+          <input id="tg-chat-id" class="input" placeholder="Telegram Chat ID (or use bot link)">
+          <button type="button" class="btn-primary" id="tg-send-otp-btn">Send 6-Digit OTP</button>
+        </div>
+        <div class="ref-row note-top" id="tg-verify-row">
+          <input id="tg-otp-input" class="input mono" maxlength="6" placeholder="Enter 6-digit OTP">
+          <button type="button" class="btn-primary" id="tg-verify-otp-btn">Verify OTP</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h3>Recent Payout Requests</h3>
         <div id="payouts-list" class="list"></div>
       </div>

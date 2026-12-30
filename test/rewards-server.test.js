@@ -25,6 +25,7 @@ test('rewards server: promo credits stay non-withdrawable while verified referra
     DATA_FILE: tmpFile,
   });
   let lastVerifyUrl = '';
+  let lastTelegramOtp = '';
   const mockEmail = {
     isConfigured: () => true,
     sendVerificationEmail: async ({ verifyUrl }) => {
@@ -32,8 +33,16 @@ test('rewards server: promo credits stay non-withdrawable while verified referra
       return { sent: true, id: 'mock-email-1' };
     },
   };
+  const mockTelegram = {
+    isConfigured: () => true,
+    sendMessage: async () => ({ sent: true }),
+    sendOtp: async (_chatId, otp) => {
+      lastTelegramOtp = otp;
+      return { sent: true };
+    },
+  };
   const store = createJsonStore(tmpFile);
-  const app = createApp(config, store, { emailService: mockEmail });
+  const app = createApp(config, store, { emailService: mockEmail, telegramService: mockTelegram });
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -136,6 +145,37 @@ test('rewards server: promo credits stay non-withdrawable while verified referra
     });
     assert.equal(paid.status, 200);
     assert.equal((await paid.json()).payout.status, 'paid');
+
+    // 8. Telegram OTP link via bot /start webhook, wrong OTP rejected, right OTP verifies
+    const tgHook = await fetch(`${base}/webhooks/telegram`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: { text: `/start ${partner.refCode}`, chat: { id: 987654321 } } }),
+    });
+    assert.equal(tgHook.status, 200);
+
+    const sendOtp = await fetch(`${base}/api/partner/telegram/send-otp`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(sendOtp.status, 200);
+    assert.match(lastTelegramOtp, /^\d{6}$/);
+
+    const badOtp = await fetch(`${base}/api/partner/telegram/verify-otp`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ otp: lastTelegramOtp === '000000' ? '111111' : '000000' }),
+    });
+    assert.equal(badOtp.status, 400);
+
+    const goodOtp = await fetch(`${base}/api/partner/telegram/verify-otp`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ otp: lastTelegramOtp }),
+    });
+    assert.equal(goodOtp.status, 200);
+    assert.equal((await goodOtp.json()).verified, true);
   } finally {
     server.close();
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);

@@ -28,8 +28,21 @@ function createJsonStore(filePath) {
 
   function sanitizePartner(p) {
     if (!p) return null;
-    const { passwordHash, verificationToken, verificationExpiresAt, ...safe } = p;
-    return { ...safe, emailVerified: Boolean(safe.emailVerified) };
+    const {
+      passwordHash,
+      verificationToken,
+      verificationExpiresAt,
+      telegramOtpHash,
+      telegramOtpExpiresAt,
+      telegramOtpAttempts,
+      ...safe
+    } = p;
+    return {
+      ...safe,
+      emailVerified: Boolean(safe.emailVerified),
+      telegramVerified: Boolean(safe.telegramVerified),
+      telegramChatId: safe.telegramChatId || null,
+    };
   }
 
   return {
@@ -50,6 +63,11 @@ function createJsonStore(filePath) {
         emailVerified: false,
         verificationToken: null,
         verificationExpiresAt: null,
+        telegramChatId: null,
+        telegramVerified: false,
+        telegramOtpHash: null,
+        telegramOtpExpiresAt: null,
+        telegramOtpAttempts: 0,
         refCode,
         // Strictly separated ledgers:
         // 1) cashBalanceInr: real earned commission from verified sales (WITHDRAWABLE)
@@ -87,6 +105,62 @@ function createJsonStore(filePath) {
       p.verificationToken = null;
       p.verificationExpiresAt = null;
       p.verifiedAt = new Date().toISOString();
+      persist();
+      return { ok: true, partner: sanitizePartner(p) };
+    },
+
+    async linkTelegramByRefCode(refCode, chatId) {
+      const norm = String(refCode || '').trim().toUpperCase();
+      const p = state.partners.find((x) => x.refCode === norm);
+      if (!p) return null;
+      p.telegramChatId = String(chatId).trim();
+      persist();
+      return sanitizePartner(p);
+    },
+
+    async setTelegramChatId(partnerId, chatId) {
+      const p = state.partners.find((x) => x.id === partnerId);
+      if (!p) return null;
+      const next = String(chatId).trim();
+      if (p.telegramChatId !== next) p.telegramVerified = false;
+      p.telegramChatId = next;
+      persist();
+      return sanitizePartner(p);
+    },
+
+    async setTelegramOtp(partnerId, otpHash, expiresAtIso) {
+      const p = state.partners.find((x) => x.id === partnerId);
+      if (!p) return null;
+      p.telegramOtpHash = otpHash;
+      p.telegramOtpExpiresAt = expiresAtIso;
+      p.telegramOtpAttempts = 0;
+      persist();
+      return sanitizePartner(p);
+    },
+
+    async verifyTelegramOtp(partnerId, otpHash, { safeEqualFn }) {
+      const p = state.partners.find((x) => x.id === partnerId);
+      if (!p || !p.telegramOtpHash) return { ok: false, reason: 'NO_OTP_REQUESTED' };
+      if (p.telegramOtpExpiresAt && new Date(p.telegramOtpExpiresAt).getTime() < Date.now()) {
+        p.telegramOtpHash = null;
+        p.telegramOtpExpiresAt = null;
+        persist();
+        return { ok: false, reason: 'OTP_EXPIRED' };
+      }
+      if ((p.telegramOtpAttempts || 0) >= 5) {
+        p.telegramOtpHash = null;
+        persist();
+        return { ok: false, reason: 'TOO_MANY_ATTEMPTS' };
+      }
+      if (!safeEqualFn(otpHash, p.telegramOtpHash)) {
+        p.telegramOtpAttempts = (p.telegramOtpAttempts || 0) + 1;
+        persist();
+        return { ok: false, reason: 'INVALID_OTP', attemptsLeft: Math.max(0, 5 - p.telegramOtpAttempts) };
+      }
+      p.telegramVerified = true;
+      p.telegramOtpHash = null;
+      p.telegramOtpExpiresAt = null;
+      p.telegramOtpAttempts = 0;
       persist();
       return { ok: true, partner: sanitizePartner(p) };
     },

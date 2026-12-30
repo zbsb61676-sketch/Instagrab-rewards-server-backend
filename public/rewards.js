@@ -74,6 +74,34 @@
       document.getElementById('kpi-withdrawn').textContent = `₹${Number(p.totalWithdrawnInr || 0).toFixed(2)}`;
       document.getElementById('ref-link').value = data.referralLink;
 
+      const tgBadge = document.getElementById('tg-verified-badge');
+      const tgText = document.getElementById('tg-status-text');
+      const tgLink = document.getElementById('tg-deeplink-btn');
+      const tgChatInput = document.getElementById('tg-chat-id');
+      const tgControls = document.getElementById('tg-controls');
+      const tgVerifyRow = document.getElementById('tg-verify-row');
+      tgBadge.hidden = !p.telegramVerified;
+      tgControls.hidden = Boolean(p.telegramVerified);
+      tgVerifyRow.hidden = Boolean(p.telegramVerified);
+      if (p.telegramChatId) tgChatInput.value = p.telegramChatId;
+      if (p.telegramVerified) {
+        tgText.textContent = 'Telegram 2FA is active for your account.';
+        tgLink.hidden = true;
+      } else if (data.telegram && data.telegram.configured) {
+        tgText.textContent = p.telegramChatId
+          ? `Telegram linked (ID ${p.telegramChatId}). Request your 6-digit OTP below.`
+          : 'Press Start in our Telegram bot or enter your numeric Chat ID to receive OTP codes.';
+        if (data.telegram.deepLink) {
+          tgLink.href = data.telegram.deepLink;
+          tgLink.hidden = false;
+        } else {
+          tgLink.hidden = true;
+        }
+      } else {
+        tgText.textContent = 'Telegram OTP bot is not configured yet (add TELEGRAM_BOT_TOKEN on Render).';
+        tgLink.hidden = true;
+      }
+
       renderList(
         'payouts-list',
         data.history.payouts,
@@ -148,6 +176,40 @@
     } finally {
       btn.disabled = false;
       btn.textContent = 'Send Verification Email';
+    }
+  });
+
+  document.getElementById('tg-send-otp-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('tg-send-otp-btn');
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+    try {
+      const chatId = document.getElementById('tg-chat-id').value.trim();
+      const res = await api('/api/partner/telegram/send-otp', {
+        method: 'POST',
+        body: JSON.stringify(chatId ? { chatId } : {}),
+      });
+      showToast(res.message || 'OTP sent to Telegram!');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Send 6-Digit OTP';
+    }
+  });
+
+  document.getElementById('tg-verify-otp-btn').addEventListener('click', async () => {
+    const otp = document.getElementById('tg-otp-input').value.trim();
+    try {
+      const res = await api('/api/partner/telegram/verify-otp', {
+        method: 'POST',
+        body: JSON.stringify({ otp }),
+      });
+      document.getElementById('tg-otp-input').value = '';
+      showToast(res.message || 'Telegram verified!');
+      loadDashboard();
+    } catch (e) {
+      showToast(e.message);
     }
   });
 
