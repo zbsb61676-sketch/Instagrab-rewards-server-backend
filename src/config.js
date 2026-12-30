@@ -20,6 +20,7 @@ function loadConfig(env = process.env) {
     telegramBotToken: (env.TELEGRAM_BOT_TOKEN || '').trim(),
     telegramBotUsername: (env.TELEGRAM_BOT_USERNAME || '').trim().replace(/^@/, ''),
     telegramWebhookSecret: (env.TELEGRAM_WEBHOOK_SECRET || '').trim(),
+    telegramAdminChatId: (env.TELEGRAM_ADMIN_CHAT_ID || '').trim(),
     sessionTtlMs: Number(env.SESSION_TTL_MS || 7 * 24 * 60 * 60 * 1000),
     dataFile: env.DATA_FILE || path.join(__dirname, '..', 'data', 'rewards-store.json'),
     databaseUrl: (env.DATABASE_URL || '').trim(),

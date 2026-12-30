@@ -198,7 +198,13 @@ function createApp(config, store, { emailService = null, telegramService = null 
     });
   });
 
-  // Telegram Bot webhook — auto-links partner chat_id on `/start IGXXXXXX`
+  async function notifyAdminTelegram(text) {
+    if (!config.telegramAdminChatId || !effectiveTelegram.isConfigured()) return false;
+    const res = await effectiveTelegram.sendMessage(config.telegramAdminChatId, text).catch(() => ({ sent: false }));
+    return Boolean(res && res.sent);
+  }
+
+  // Telegram Bot webhook — auto-links partner chat_id on `/start IGXXXXXX`, replies to `/myid`
   app.post('/webhooks/telegram', async (req, res) => {
     if (config.telegramWebhookSecret) {
       const got = req.get('x-telegram-bot-api-secret-token') || '';
@@ -210,6 +216,13 @@ function createApp(config, store, { emailService = null, telegramService = null 
       const msg = req.body?.message;
       const text = String(msg?.text || '').trim();
       const chatId = msg?.chat?.id;
+      if (chatId && /^\/myid(@\w+)?$/i.test(text)) {
+        await effectiveTelegram.sendMessage(
+          chatId,
+          `Your Telegram Chat ID is: ${chatId}\n\nSet TELEGRAM_ADMIN_CHAT_ID=${chatId} on Render to receive instant sale & payout alerts!`
+        ).catch(() => {});
+        return res.json({ ok: true });
+      }
       const match = text.match(/^\/start\s+(IG[A-Z0-9]{4,12})$/i);
       if (match && chatId) {
         const linked = await store.linkTelegramByRefCode(match[1].toUpperCase(), chatId);
@@ -314,6 +327,9 @@ function createApp(config, store, { emailService = null, telegramService = null 
         destination,
         minPayoutInr: config.minPayoutInr,
       });
+      notifyAdminTelegram(
+        `💸 New Payout Request!\nPartner: ${partner.email} (${partner.refCode})\nAmount: ₹${result.payout.amountInr}\nMethod: ${method.toUpperCase()}\nTo: ${destination}\n\nApprove in Admin Command Center.`
+      ).catch(() => {});
       return res.status(201).json(result);
     } catch (err) {
       return res.status(err.status || 400).json({ error: 'PAYOUT_ERROR', message: err.message });
@@ -341,6 +357,11 @@ function createApp(config, store, { emailService = null, telegramService = null 
         saleAmountInr: Number(saleAmountInr || 0),
         commissionRate: config.commissionRate,
       });
+      if (!result.duplicate && !result.skipped && result.commission) {
+        notifyAdminTelegram(
+          `🎉 New Referral Sale!\nOrder: ${orderId}\nSale: ₹${result.commission.saleAmountInr}\nPartner: ${result.commission.refCode}\nCommission: ₹${result.commission.commissionInr}`
+        ).catch(() => {});
+      }
       return res.json(result);
     } catch (err) {
       return next(err);
