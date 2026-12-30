@@ -75,6 +75,8 @@ function createApp(config, store, { emailService = null, telegramService = null 
       webhookConfigured: Boolean(config.saleWebhookSecret),
       emailConfigured: effectiveEmail.isConfigured(),
       telegramConfigured: effectiveTelegram.isConfigured(),
+      telegramStarsPrice: config.telegramStarsPrice,
+      telegramStarsIssueConfigured: Boolean(config.instagrabBackendApiKey),
       storage: store.kind || 'json',
     });
   });
@@ -213,24 +215,127 @@ function createApp(config, store, { emailService = null, telegramService = null 
       }
     }
     try {
+      // 1. Native Telegram Stars pre-checkout approval
+      if (req.body?.pre_checkout_query?.id) {
+        const pcq = req.body.pre_checkout_query;
+        const ok = Boolean(config.instagrabBackendApiKey);
+        await effectiveTelegram.answerPreCheckoutQuery(
+          pcq.id,
+          ok,
+          ok ? '' : 'License issuer is temporarily unavailable. Please use UPI or USDT checkout.'
+        ).catch(() => {});
+        return res.json({ ok: true });
+      }
+
+      // 2. Inline button callback for Stars checkout
+      if (req.body?.callback_query) {
+        const cb = req.body.callback_query;
+        const chatId = cb?.message?.chat?.id;
+        const data = String(cb?.data || '');
+        if (chatId && data.startsWith('buy_stars')) {
+          const refCode = data.includes(':') ? data.split(':')[1].toUpperCase() : '';
+          await effectiveTelegram.sendStarsInvoice({
+            chatId,
+            title: 'InstaGrab PRO (Lifetime)',
+            description: 'Lifetime license for 2 devices (PC extension + Android app). Delivered instantly in chat.',
+            payload: `igpro_stars:${refCode || 'DIRECT'}:${Date.now()}`,
+            stars: config.telegramStarsPrice,
+          }).catch(() => {});
+        }
+        return res.json({ ok: true });
+      }
+
       const msg = req.body?.message;
       const text = String(msg?.text || '').trim();
       const chatId = msg?.chat?.id;
+
+      // 3. Successful Telegram Stars payment → mint real IGPRO key & deliver in chat!
+      if (chatId && msg?.successful_payment) {
+        const sp = msg.successful_payment;
+        const chargeId = String(sp.telegram_payment_charge_id || `tgstars_${Date.now()}`);
+        const starsPaid = Number(sp.total_amount || config.telegramStarsPrice);
+        const payloadParts = String(sp.invoice_payload || '').split(':');
+        const refCode = payloadParts[1] && payloadParts[1] !== 'DIRECT' ? payloadParts[1].toUpperCase() : '';
+        let licenseKey = null;
+
+        if (config.instagrabBackendApiKey) {
+          try {
+            const issueRes = await fetch(`${config.instagrabBackendUrl}/api/v1/licenses/issue`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${config.instagrabBackendApiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                invoiceId: `TGSTARS_${chargeId.slice(0, 24)}`,
+                source: 'telegram_stars',
+                paymentNetwork: 'TELEGRAM_STARS',
+                paymentAmount: `${starsPaid} XTR`,
+                note: `Telegram Stars payment by chat ${chatId}${refCode ? ` (ref ${refCode})` : ''}`,
+              }),
+            });
+            const issueData = await issueRes.json().catch(() => ({}));
+            licenseKey = issueData?.license?.license_key || issueData?.license?.key || issueData?.key || null;
+          } catch {}
+        }
+
+        if (licenseKey) {
+          await effectiveTelegram.sendMessage(
+            chatId,
+            `Payment received (${starsPaid} Stars)!\n\nYour InstaGrab PRO Lifetime Key:\n${licenseKey}\n\nActivate it inside the InstaGrab extension or Android app (PRO tab). Valid on 2 devices!`
+          ).catch(() => {});
+          notifyAdminTelegram(
+            `⭐ New Telegram Stars Sale!\nCharge: ${chargeId}\nAmount: ${starsPaid} XTR\nKey: ${licenseKey}${refCode ? `\nRef: ${refCode}` : ''}`
+          ).catch(() => {});
+        } else {
+          await effectiveTelegram.sendMessage(
+            chatId,
+            `Payment received (${starsPaid} Stars, ID: ${chargeId}). Our system is issuing your key—if it does not arrive shortly, contact support with that ID.`
+          ).catch(() => {});
+        }
+        return res.json({ ok: true });
+      }
+
+      if (chatId && /^\/stars(?:\s+(IG[A-Z0-9]{4,12}))?$/i.test(text)) {
+        const refMatch = text.match(/^\/stars\s+(IG[A-Z0-9]{4,12})$/i);
+        const refCode = refMatch ? refMatch[1].toUpperCase() : '';
+        if (!config.instagrabBackendApiKey) {
+          await effectiveTelegram.sendMessage(
+            chatId,
+            'Telegram Stars checkout is almost ready—please use UPI or USDT checkout for now via /buy.'
+          ).catch(() => {});
+          return res.json({ ok: true });
+        }
+        await effectiveTelegram.sendStarsInvoice({
+          chatId,
+          title: 'InstaGrab PRO (Lifetime)',
+          description: 'Lifetime license for 2 devices (PC extension + Android app). Delivered instantly in chat.',
+          payload: `igpro_stars:${refCode || 'DIRECT'}:${Date.now()}`,
+          stars: config.telegramStarsPrice,
+        }).catch(() => {});
+        return res.json({ ok: true });
+      }
+
       if (chatId && /^\/buy(?:\s+(IG[A-Z0-9]{4,12}))?$/i.test(text)) {
         const refMatch = text.match(/^\/buy\s+(IG[A-Z0-9]{4,12})$/i);
-        const refQs = refMatch ? `?ref=${encodeURIComponent(refMatch[1].toUpperCase())}` : '';
+        const refCode = refMatch ? refMatch[1].toUpperCase() : '';
+        const refQs = refCode ? `?ref=${encodeURIComponent(refCode)}` : '';
         const upiUrl = `${config.publicSiteUrl}/zapupi/pay${refQs}`;
         const usdtUrl = 'https://usdt-payment-verifier.onrender.com/buy/instagrab-pro';
         const apkUrl = `${config.publicSiteUrl}/download/android`;
+        const starsRow = config.instagrabBackendApiKey
+          ? [[{ text: `Pay ${config.telegramStarsPrice} Stars (In-Chat)`, callback_data: refCode ? `buy_stars:${refCode}` : 'buy_stars' }]]
+          : [];
         await effectiveTelegram.sendMessage(
           chatId,
           `InstaGrab PRO — Lifetime License (₹499, 2 devices)\n\n` +
-            `Choose your payment method below. Your IGPRO license key unlocks automatically right after payment is verified:` +
-            (refMatch ? `\n(Referral applied: ${refMatch[1].toUpperCase()})` : ''),
+            `Pay right inside Telegram (Mini App or Stars). Your IGPRO key unlocks immediately after payment:` +
+            (refCode ? `\n(Referral applied: ${refCode})` : ''),
           {
             inline_keyboard: [
-              [{ text: 'Pay ₹499 via UPI (Instant)', url: upiUrl }],
-              [{ text: 'Pay with USDT (Crypto)', url: usdtUrl }],
+              ...starsRow,
+              [{ text: 'Pay ₹499 via UPI (Mini App)', web_app: { url: upiUrl } }],
+              [{ text: 'Pay with USDT (Mini App)', web_app: { url: usdtUrl } }],
               [{ text: 'Download Android APK (v1.3.0)', url: apkUrl }],
             ],
           }
@@ -241,14 +346,14 @@ function createApp(config, store, { emailService = null, telegramService = null 
         await effectiveTelegram.sendMessage(
           chatId,
           `Welcome to InstaGrab!\n\n` +
-            `• /buy — Buy InstaGrab PRO (UPI or USDT)\n` +
+            `• /buy — Pay inside Telegram (Mini App: UPI / USDT)\n` +
+            `• /stars — Pay with Telegram Stars (1-tap in-chat)\n` +
             `• /buy IGXXXXXX — Buy with a partner referral code\n` +
-            `• /myid — Get your numeric Telegram Chat ID\n\n` +
-            `Or tap a button below:`,
+            `• /myid — Get your numeric Telegram Chat ID`,
           {
             inline_keyboard: [
-              [{ text: 'Buy PRO via UPI (₹499)', url: `${config.publicSiteUrl}/zapupi/pay` }],
-              [{ text: 'Buy PRO via USDT', url: 'https://usdt-payment-verifier.onrender.com/buy/instagrab-pro' }],
+              [{ text: 'Pay ₹499 via UPI (Mini App)', web_app: { url: `${config.publicSiteUrl}/zapupi/pay` } }],
+              [{ text: 'Pay with USDT (Mini App)', web_app: { url: 'https://usdt-payment-verifier.onrender.com/buy/instagrab-pro' } }],
               [{ text: 'Partner Portal (Earn 20%)', url: config.publicRewardsUrl }],
             ],
           }

@@ -45,7 +45,44 @@ function createTelegramService(config, { fetchImpl = fetch } = {}) {
     );
   }
 
-  return { isConfigured, sendMessage, sendOtp };
+  async function sendStarsInvoice({ chatId, title, description, payload, stars }) {
+    if (!isConfigured()) {
+      return { sent: false, reason: 'TELEGRAM_NOT_CONFIGURED' };
+    }
+    const url = `https://api.telegram.org/bot${config.telegramBotToken}/sendInvoice`;
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: String(chatId),
+        title,
+        description,
+        payload,
+        currency: 'XTR',
+        prices: [{ label: title, amount: Number(stars) }],
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      return { sent: false, status: res.status, error: data.description || `HTTP ${res.status}` };
+    }
+    return { sent: true, messageId: data.result?.message_id || null };
+  }
+
+  async function answerPreCheckoutQuery(preCheckoutQueryId, ok = true, errorMessage = '') {
+    if (!isConfigured()) return { ok: false };
+    const url = `https://api.telegram.org/bot${config.telegramBotToken}/answerPreCheckoutQuery`;
+    const body = { pre_checkout_query_id: String(preCheckoutQueryId), ok: Boolean(ok) };
+    if (!ok && errorMessage) body.error_message = errorMessage;
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return res.json().catch(() => ({ ok: false }));
+  }
+
+  return { isConfigured, sendMessage, sendOtp, sendStarsInvoice, answerPreCheckoutQuery };
 }
 
 module.exports = { generateOtp, hashOtp, createTelegramService };
