@@ -71,6 +71,7 @@ function createApp(config, store, { emailService = null } = {}) {
       promoCreditMultiplier: config.promoCreditMultiplier,
       webhookConfigured: Boolean(config.saleWebhookSecret),
       emailConfigured: effectiveEmail.isConfigured(),
+      storage: store.kind || 'json',
     });
   });
 
