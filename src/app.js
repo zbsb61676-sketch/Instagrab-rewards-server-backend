@@ -216,6 +216,45 @@ function createApp(config, store, { emailService = null, telegramService = null 
       const msg = req.body?.message;
       const text = String(msg?.text || '').trim();
       const chatId = msg?.chat?.id;
+      if (chatId && /^\/buy(?:\s+(IG[A-Z0-9]{4,12}))?$/i.test(text)) {
+        const refMatch = text.match(/^\/buy\s+(IG[A-Z0-9]{4,12})$/i);
+        const refQs = refMatch ? `?ref=${encodeURIComponent(refMatch[1].toUpperCase())}` : '';
+        const upiUrl = `${config.publicSiteUrl}/zapupi/pay${refQs}`;
+        const usdtUrl = 'https://usdt-payment-verifier.onrender.com/buy/instagrab-pro';
+        const apkUrl = `${config.publicSiteUrl}/download/android`;
+        await effectiveTelegram.sendMessage(
+          chatId,
+          `InstaGrab PRO — Lifetime License (₹499, 2 devices)\n\n` +
+            `Choose your payment method below. Your IGPRO license key unlocks automatically right after payment is verified:` +
+            (refMatch ? `\n(Referral applied: ${refMatch[1].toUpperCase()})` : ''),
+          {
+            inline_keyboard: [
+              [{ text: 'Pay ₹499 via UPI (Instant)', url: upiUrl }],
+              [{ text: 'Pay with USDT (Crypto)', url: usdtUrl }],
+              [{ text: 'Download Android APK (v1.3.0)', url: apkUrl }],
+            ],
+          }
+        ).catch(() => {});
+        return res.json({ ok: true });
+      }
+      if (chatId && (/^\/start$/i.test(text) || /^\/help(@\w+)?$/i.test(text))) {
+        await effectiveTelegram.sendMessage(
+          chatId,
+          `Welcome to InstaGrab!\n\n` +
+            `• /buy — Buy InstaGrab PRO (UPI or USDT)\n` +
+            `• /buy IGXXXXXX — Buy with a partner referral code\n` +
+            `• /myid — Get your numeric Telegram Chat ID\n\n` +
+            `Or tap a button below:`,
+          {
+            inline_keyboard: [
+              [{ text: 'Buy PRO via UPI (₹499)', url: `${config.publicSiteUrl}/zapupi/pay` }],
+              [{ text: 'Buy PRO via USDT', url: 'https://usdt-payment-verifier.onrender.com/buy/instagrab-pro' }],
+              [{ text: 'Partner Portal (Earn 20%)', url: config.publicRewardsUrl }],
+            ],
+          }
+        ).catch(() => {});
+        return res.json({ ok: true });
+      }
       if (chatId && /^\/myid(@\w+)?$/i.test(text)) {
         await effectiveTelegram.sendMessage(
           chatId,
